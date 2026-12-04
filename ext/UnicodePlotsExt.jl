@@ -30,13 +30,15 @@ function inspect_events(
 
     # Extract event of interest`
     if subject != "all"
+        subject = string(subject)
         @assert subject ∈ data_df.subject "Subject $(subject) not found in DataFrame."
-        events_df = @rsubset(data_df, :subject .== string(subject)).events
+        # Keep all sessions/runs of that subject
+        events_df = UnfoldBIDS.unpack_events(data_df[data_df.subject .== subject, :])
     else
         events_df = UnfoldBIDS.unpack_events(data_df)
     end
 
-    @assert names(events_df) ∋ event_name "Event $(event_name) not found in events DataFrame."
+    @assert String(event_name) ∈ names(events_df) "Event $(event_name) not found in events DataFrame."
 
     # Extract event of interest
     d = events_df[:, event_name]

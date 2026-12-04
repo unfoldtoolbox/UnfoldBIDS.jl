@@ -164,3 +164,125 @@ end
         run_unfold(data_df, bfDict; verbose = false, eventcolumn="trial_type");
     end
 end
+
+### Regression tests on a small synthetic BIDS tree
+
+# Layout:
+#   sub-1/eeg:  task-a run-1 (with events), task-a run-10 (no events.tsv)
+#   sub-2/ieeg: task-a run-1 (iEEG suffix, with events with a different column)
+function setup_fake_bids()
+    root = mktempdir()
+    d1 = mkpath(joinpath(root, "sub-1", "eeg"))
+    touch(joinpath(d1, "sub-1_task-a_run-1_eeg.set"))
+    touch(joinpath(d1, "sub-1_task-a_run-10_eeg.set"))
+    write(joinpath(d1, "sub-1_task-a_run-1_events.tsv"), "onset\tx\n1.0\t1\n3.0\t2\n")
+    d2 = mkpath(joinpath(root, "sub-2", "ieeg"))
+    touch(joinpath(d2, "sub-2_task-a_run-1_ieeg.edf"))
+    write(joinpath(d2, "sub-2_task-a_run-1_events.tsv"), "onset\ty\n2.0\t5\n")
+    return root
+end
+
+@testset "bids_layout entity filters match exactly" begin
+    root = setup_fake_bids()
+    # run="1" must not also pick up run-10
+    layout = bids_layout(root; derivatives = false, run = "1")
+    @test sort(layout.run) == ["1", "1"]
+    # task="a" must not match through other entities/paths
+    @test_throws Any bids_layout(root; derivatives = false, task = "b")
+end
+
+@testset "events file detection per recording" begin
+    root = setup_fake_bids()
+    layout = @test_logs (:warn,) (:error, r"No events tsv file found") match_mode = :any bids_layout(
+        root;
+        derivatives = false,
+    )
+    @test :events in propertynames(layout)
+    ev = Dict(basename.(layout.file) .=> layout.events)
+    # a missing events file only affects its own row
+    @test ismissing(ev["sub-1_task-a_run-10_eeg.set"])
+    @test ev["sub-1_task-a_run-1_eeg.set"] == "sub-1_task-a_run-1_events.tsv"
+    # iEEG suffix is stripped correctly
+    @test ev["sub-2_task-a_run-1_ieeg.edf"] == "sub-2_task-a_run-1_events.tsv"
+end
+
+@testset "unpack_events does not mutate and unions columns" begin
+    root = setup_fake_bids()
+    layout = with_logger(NullLogger()) do
+        bids_layout(root; derivatives = false)
+    end
+    # NamedTuple stands in for a raw object (a Matrix would be split into columns)
+    data_df = load_bids_eeg_data(layout; loading_function = f -> (data = rand(2, 10),), verbose = false)
+    @test :events in propertynames(data_df)
+    @test count(ismissing, data_df.events) == 1
+
+    names_before = [names(e) for e in skipmissing(data_df.events)]
+    tidy = unpack_events(data_df)
+    @test [names(e) for e in skipmissing(data_df.events)] == names_before
+    @test nrow(tidy) == 3
+    @test issubset(["subject", "ses", "task", "run", "onset", "x", "y"], names(tidy))
+end
+
+@testset "save_results creates missing derivatives folder" begin
+    root = mktempdir() # no derivatives/ folder
+    m = fit(
+        UnfoldModel,
+        [Any => (@formula(0 ~ 1), range(0, 0.2, length = 3))],
+        DataFrame(a = rand(5)),
+        rand(1, 3, 5),
+    )
+    results = DataFrame(subject = ["1"], ses = [missing], task = ["a"], run = ["1"], model = [m])
+    save_results(results, root)
+    @test isfile(joinpath(root, "derivatives", "Unfold", "sub-1", "eeg", "sub-1_task-a_run-1_unfold.jld2"))
+end
+
+@testset "run_unfold mass-univariate" begin
+    sfreq = 100
+    evts = DataFrame(
+        trial_type = repeat(["stim", "resp"], 20),
+        latency = 50:50:2000,
+        cond = rand(40),
+    )
+    data_df = DataFrame(
+        subject = ["1"],
+        ses = [missing],
+        task = ["a"],
+        run = ["1"],
+        raw = [nothing],
+        events = [evts],
+    )
+    res = run_unfold(
+        data_df,
+        ["stim" => (@formula(0 ~ 1 + cond), (-0.1, 0.3))];
+        extract_data = (raw; kw...) -> rand(3, 2100),
+        sfreq = sfreq,
+        eventcolumn = "trial_type",
+        verbose = false,
+    )
+    @test res.model[1] isa UnfoldLinearModel
+    @test size(coef(res.model[1]), 1) == 3 # channels
+    @test nrow(Unfold.events(res.model[1])[1]) == 20 # only "stim" events
+
+    # unknown model specification gives a clear error
+    @test_throws ErrorException run_unfold(
+        data_df,
+        ["stim" => (@formula(0 ~ 1), :notabasis)];
+        extract_data = (raw; kw...) -> rand(3, 2100),
+        verbose = false,
+    )
+end
+
+using UnicodePlots, Term
+@testset "inspect_events" begin
+    root = setup_fake_bids()
+    layout = with_logger(NullLogger()) do
+        bids_layout(root; derivatives = false)
+    end
+    data_df = load_bids_eeg_data(layout; loading_function = f -> (data = rand(2, 10),), verbose = false)
+    redirect_stdout(devnull) do
+        @test_nowarn inspect_events(data_df, :onset)
+        @test_nowarn inspect_events(data_df, :onset; subject = "1")
+        @test_nowarn inspect_events(data_df, :onset; subject = 1) # Int subject
+    end
+    @test_throws AssertionError inspect_events(data_df, :doesnotexist)
+end
