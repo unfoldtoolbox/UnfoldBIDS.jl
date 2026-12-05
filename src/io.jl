@@ -20,11 +20,8 @@ function save_results(results::DataFrame, bids_root::String;
 
     # Make folder to save in
     save_in = joinpath(bids_root, "derivatives", derivatives_subfolder)
-    if !isdir(save_in) && isdir(bids_root)
-        mkdir(save_in)
-    elseif !isdir(bids_root)
-        throw("$bids_root does not exists.")
-    end
+    isdir(bids_root) || throw("$bids_root does not exists.")
+    mkpath(save_in)
 
     for row in eachrow(results)
 
@@ -103,15 +100,15 @@ function load_results(bids_root::String;
     file_pattern = [""]
     # Extend file pattern
     if ses !== nothing
-        file_pattern = push!(file_pattern, "ses-" * ses)
+        file_pattern = push!(file_pattern, "_ses-" * ses * "_")
     end
 
     if task !== nothing
-        file_pattern = push!(file_pattern, "task-" * task)
+        file_pattern = push!(file_pattern, "_task-" * task * "_")
     end
 
     if run !== nothing
-        file_pattern = push!(file_pattern, "run-" * run)
+        file_pattern = push!(file_pattern, "_run-" * run * "_")
     end
 
     all_paths = collect(list_all_paths(abspath(path), file_ending, file_pattern, exclude=nothing))
