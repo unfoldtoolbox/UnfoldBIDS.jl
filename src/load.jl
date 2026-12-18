@@ -39,15 +39,15 @@ function bids_layout(
     file_pattern = [""]
     # Extend file pattern
     if ses !== nothing
-        file_pattern = push!(file_pattern, "ses-" * ses)
+        file_pattern = push!(file_pattern, "_ses-" * ses * "_")
     end
 
     if task !== nothing
-        file_pattern = push!(file_pattern, "task-" * task)
+        file_pattern = push!(file_pattern, "_task-" * task * "_")
     end
 
     if run !== nothing
-        file_pattern = push!(file_pattern, "run-" * run)
+        file_pattern = push!(file_pattern, "_run-" * run * "_")
     end
 
     # Choose what to ignore and check if derivatives should be used
@@ -203,7 +203,7 @@ function load_bids_eeg_data(
             raw = eeg_raw,
         )
 
-        append!(eeg_df, tmp_df)
+        append!(eeg_df, tmp_df; promote = true)
     end
 
     # try to add events
@@ -250,28 +250,25 @@ Function to find and load all events file-paths into Layout-DataFrame.
 """
 function add_event_files!(layoutDF)
 
-    allFiles = []
+    allFiles = Union{Missing,String}[]
     # Do some stuff @byrow, i.e. find the tsv files
     for s in eachrow(layoutDF)
         eegFile = basename(s.file)
-        subStr = findlast("eeg", eegFile)[1]
-        tmpFile = eegFile[begin:subStr-1] * "events.tsv"
-
-        # Check if file exists
-        files = readdir(replace(s.file, basename(eegFile) => "")) # Gives all files as Vector of strings
-
-        tmpIdx = occursin.(tmpFile, files)
-
-        if sum(tmpIdx) == 0
-            @show tmpFile
-            @error "No events tsv file found! Please make sure to provide tsv files for all subjects"
-        elseif sum(tmpIdx) > 1
-            @error "Multiple matching .tsv files found" # Add which file was looking for
+        # Strip the BIDS suffix (e.g. "_eeg.set", "_ieeg.edf") to get the entity prefix
+        suffixIdx = findlast('_', eegFile)
+        if isnothing(suffixIdx)
+            @error "Could not derive events file name from $eegFile; it has no BIDS suffix."
+            push!(allFiles, missing)
+            continue
         end
+        tmpFile = eegFile[begin:suffixIdx] * "events.tsv"
 
-        evtsFile = files[tmpIdx][1]
-
-        push!(allFiles, evtsFile)
+        if isfile(joinpath(dirname(s.file), tmpFile))
+            push!(allFiles, tmpFile)
+        else
+            @error "No events tsv file found for $eegFile (looked for $tmpFile). Please make sure to provide tsv files for all subjects."
+            push!(allFiles, missing)
+        end
 
     end
 
@@ -294,8 +291,9 @@ function load_events(layoutDF::DataFrame; kwargs...)
     all_events = DataFrame()
 
     for s in eachrow(layoutDF)
-        path = replace(s.file, basename(s.file) => "")
-        events = CSV.read(joinpath(path, s.events), DataFrame; kwargs...)
+        events =
+            ismissing(s.events) ? missing :
+            CSV.read(joinpath(dirname(s.file), s.events), DataFrame; kwargs...)
         #events.subject .= s.subject
         append!(
             all_events,
@@ -305,7 +303,8 @@ function load_events(layoutDF::DataFrame; kwargs...)
                 task = s.task,
                 run = s.run,
                 events = events,
-            ),
+            );
+            promote = true,
         )
     end
 

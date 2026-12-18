@@ -88,24 +88,34 @@ function run_unfold(
         tmp = last(bf_vec[1])
 
         # Fit Overlap Corrected Model if BasisFunction is used
-        if supertype(typeof(tmp[2])) == Unfold.BasisFunction
+        if tmp[2] isa Unfold.BasisFunction
             m = fit(UnfoldModel, bf_vec, tmp_events, tmp_data; fit_kwargs...)
 
             # Fit Mass-Univariate Model if time window tuple is used
-        elseif typeof(tmp[2]) == Tuple{Real,Real}
+        elseif tmp[2] isa Tuple{Real,Real}
             @assert size(bf_vec, 1) == 1 && bf_vec[1][1] != Any "Currently only one event type is supported for Mass-Univariate models with UnfoldBIDS. Please change your bf_vec accordingly."
 
             # Get sfreq from raw
-            @assert sfreq !== nothing "It seems you want to run a Mass Univariate model, but zou have not privided the Sampling frequency (sfreq). Please provide sfreq as a keyword argument to run_unfold."
+            @assert sfreq !== nothing "It seems you want to run a Mass Univariate model, but you have not provided the sampling frequency (sfreq). Please provide sfreq as a keyword argument to run_unfold."
 
-            # Epoch data
-            evts = @rsubset(tmp_events, :event .== bf_vec[1][1])
+            # Select the events of interest, honoring the eventcolumn kwarg
+            eventcolumn = Symbol(get(fit_kwargs, :eventcolumn, :event))
+            @assert String(eventcolumn) ∈ names(tmp_events) "Event column $(eventcolumn) not found in events DataFrame. Please set the eventcolumn keyword accordingly."
+            evts = tmp_events[tmp_events[!, eventcolumn] .== bf_vec[1][1], :]
+
+            # Epoch data and drop epochs reaching beyond the data
             data_epochs, times =
                 Unfold.epoch(data = tmp_data, tbl = evts, τ = tmp[2], sfreq = sfreq)
+            evts, data_epochs = Unfold.drop_missing_epochs(evts, data_epochs)
 
-            # Fit Mass-Univariate Model
-            m = fit(UnfoldModel, tmp[1], data_epochs, times; fit_kwargs...)
+            # Fit Mass-Univariate Model; events are already subset, so drop eventcolumn
+            mu_kwargs = (; (k => v for (k, v) in pairs(fit_kwargs) if k != :eventcolumn)...)
+            m = fit(UnfoldModel, tmp[1], evts, data_epochs, times; mu_kwargs...)
 
+        else
+            error(
+                "Could not determine the model type from bf_vec: expected either a BasisFunction (overlap-corrected) or a (start, stop) time window tuple (mass-univariate), got $(typeof(tmp[2])).",
+            )
         end
 
         if remove_time_expanded_Xs &&
@@ -144,18 +154,30 @@ df is expected to be a UnfoldBIDS DataFrame where events are loaded already.
 """
 function unpack_events(df::DataFrame)
 
-    all_events = DataFrame()
+    return _unpack_column(df, :events)
+end
+
+"""
+    _unpack_column(df, col)
+
+Internal; concatenate the DataFrames stored in `df[!, col]` into one tidy DataFrame,
+tagging each row with its subject/ses/task/run. The stored DataFrames are not modified.
+"""
+function _unpack_column(df::DataFrame, col::Symbol)
+    all_df = DataFrame()
     for row in eachrow(df)
-        tmp_df = row.events
-        tmp_df.subject .= row.subject
-        tmp_df.ses .= row.ses
-        tmp_df.task .= row.task
-        tmp_df.run .= row.run
-        append!(all_events, tmp_df)
+        ismissing(row[col]) && continue
+        tmp_df = copy(row[col])
+        # `df[!, c] .= x` replaces the column, so pre-existing columns of another type are fine
+        tmp_df[!, :subject] .= row.subject
+        tmp_df[!, :ses] .= row.ses
+        tmp_df[!, :task] .= row.task
+        tmp_df[!, :run] .= row.run
+        append!(all_df, tmp_df; cols = :union)
     end
     # Change collumn order to look nicer
-    select!(all_events, :subject, :ses, :task, :run, Not([:subject, :ses, :task, :run]))
-    return all_events
+    select!(all_df, :subject, :ses, :task, :run, Not([:subject, :ses, :task, :run]))
+    return all_df
 end
 
 """
@@ -188,19 +210,7 @@ Unpack all results into one tidy dataframe/ coeftable.
 """
 function unpack_results(results_df)
 
-    all_results = DataFrame()
-    for row in eachrow(results_df)
-        tmp_df = row.results
-        tmp_df.subject .= row.subject
-        tmp_df.ses .= row.ses
-        tmp_df.task .= row.task
-        tmp_df.run .= row.run
-        append!(all_results, tmp_df)
-    end
-    # Change collumn order to look nicer
-    select!(all_results, :subject, :ses, :task, :run, Not([:subject, :ses, :task, :run]))
-
-    return all_results
+    return _unpack_column(results_df, :results)
 end
 
 """
@@ -246,7 +256,7 @@ Internal function to find pathfiles
 list_all_paths(path, file_ending, file_pattern; exclude = nothing) = @cont begin
     if isfile(path)
         startswith(basename(path), ".") && return # skip all hidden files
-        (any(endswith.(path, file_ending)) & all(occursin.(file_pattern, path))) &&
+        (any(endswith.(path, file_ending)) && all(occursin.(file_pattern, basename(path)))) &&
             cont(path)
     elseif isdir(path)
         startswith(basename(path), ".") && return # skip all hidden paths
