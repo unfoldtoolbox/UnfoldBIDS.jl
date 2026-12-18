@@ -164,6 +164,66 @@ end
         run_unfold(data_df, bfDict; verbose = false, eventcolumn="trial_type");
     end
 end
+## Test save_results / load_results
+@testset "UnfoldBIDS.save_results and load_results tests" begin
+    layout = bids_layout(artifact"sample_BIDS", derivatives=false)
+    data_df = load_bids_eeg_data(layout)
+    UnfoldBIDS.rename_to_latency(data_df, :sample)
+    bfDict = ["stimulus" => (@formula(0 ~ 1), firbasis(τ=(-0.2, 0.8), sfreq=1024))]
+    results = run_unfold(data_df, bfDict; verbose=false, eventcolumn="trial_type")
+    n = nrow(results)
+
+    bids_root = mktempdir() # no derivatives folder yet; save_results has to create it
+    save_dir = joinpath(bids_root, "derivatives", "Unfold")
+    saved_files() = sort([f for (_, _, fs) in walkdir(save_dir) for f in fs])
+    expected = sort(["sub-$(s)_task-$(t)_unfold.jld2" for (s, t) in zip(results.subject, results.task)])
+
+    # Test 1: First save creates one BIDS-named file per subject
+    save_results(results, bids_root)
+    @test saved_files() == expected
+    @test all(isfile(joinpath(save_dir, "sub-$s", "eeg", "sub-$(s)_task-$(t)_unfold.jld2"))
+              for (s, t) in zip(results.subject, results.task))
+
+    # Test 2: overwrite=false skips existing files with a warning instead of erroring
+    saved_paths() = sort([joinpath(r, f) for (r, _, fs) in walkdir(save_dir) for f in fs])
+    mtimes = mtime.(saved_paths())
+    @test_logs(fill((:warn, r"skipping subject"), n)..., save_results(results, bids_root))
+    @test saved_files() == expected
+    @test mtime.(saved_paths()) == mtimes
+
+    # Test 3: overwrite=true silently overwrites existing files
+    @test_logs save_results(results, bids_root; overwrite=true)
+    @test saved_files() == expected
+
+    # Test 4: load_results returns the saved models with identical coefficients
+    loaded = load_results(bids_root)
+    @test nrow(loaded) == n
+    @test sort(loaded.subject) == sort(results.subject)
+    for row in eachrow(results)
+        lrow = only(eachrow(loaded[loaded.subject .== row.subject, :]))
+        @test lrow.task == row.task
+        @test coef(lrow.model) ≈ coef(row.model)
+    end
+
+    # Test 5: lazy loading only returns file paths
+    lazy = load_results(bids_root; lazy=true)
+    @test nrow(lazy) == n
+    @test all(isfile, lazy.file)
+    @test !hasproperty(lazy, :model)
+
+    # Test 6: filtering by task; non-existing task throws
+    @test nrow(load_results(bids_root; task=results.task[1], lazy=true)) == n
+    @test_throws Any load_results(bids_root; task="doesnotexist")
+
+    # Test 7: overwrite as a string keeps existing files and saves with a prefix
+    @test_logs save_results(results, bids_root; overwrite="v2_")
+    @test saved_files() == sort(vcat(expected, "v2_" .* expected))
+
+    # Test 8: loading from a non-existing derivatives subfolder throws
+    @test_throws Any load_results(bids_root; derivatives_subfolder="nothing_here")
+    # Test 9: saving into a non-existing bids_root throws
+    @test_throws Any save_results(results, joinpath(bids_root, "missing_root"))
+end
 
 ### Regression tests on a small synthetic BIDS tree
 

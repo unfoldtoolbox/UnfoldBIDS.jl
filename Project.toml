@@ -27,7 +27,7 @@ UnicodePlotsExt = ["UnicodePlots", "Term"]
 
 [compat]
 Artifacts = "1"
-CSV = "0.10"
+CSV = "0.10, 1"
 Continuables = "1.0"
 DataFrames = "1"
 DataFramesMeta = "0.14, 0.15"
