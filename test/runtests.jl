@@ -223,6 +223,7 @@ end
     @test_throws Any load_results(bids_root; derivatives_subfolder="nothing_here")
     # Test 9: saving into a non-existing bids_root throws
     @test_throws Any save_results(results, joinpath(bids_root, "missing_root"))
+end
 
 ### Regression tests on a small synthetic BIDS tree
 
