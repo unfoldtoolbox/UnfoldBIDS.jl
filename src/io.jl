@@ -21,7 +21,7 @@ function save_results(results::DataFrame, bids_root::String;
     # Make folder to save in
     save_in = joinpath(bids_root, "derivatives", derivatives_subfolder)
     if !isdir(save_in) && isdir(bids_root)
-        mkdir(save_in)
+        mkpath(save_in)
     elseif !isdir(bids_root)
         throw("$bids_root does not exists.")
     end
@@ -46,20 +46,20 @@ function save_results(results::DataFrame, bids_root::String;
         file_name = file_name * "_unfold.jld2"
 
         fullfile_path = joinpath(tmp_folder, file_name)
-        if !overwrite && !isfile(fullfile_path)
-            save(fullfile_path, row.model; compress=true)
-        elseif !overwrite && isfile(fullfile_path)
-            @warn("overwrite is set to false but a subject has already saved results in the folder $save_in
-            If you're sure you want to overwrite this data, please set overwrite=true, skipping subject for now.
-            Subject file: $file_name")
-            continue
-        elseif typeof(overwrite) == String && isfile(fullfile_path)
-            file_name = overwrite * file_name
-            fullfile_path = joinpath(tmp_folder, file_name)
-            save(fullfile_path, row.model; compress=true)
-        else
-            save(fullfile_path, row.model; compress=true)
+        if isfile(fullfile_path)
+            if overwrite isa AbstractString
+                # Keep the existing file and save under a prefixed filename instead
+                file_name = overwrite * file_name
+                fullfile_path = joinpath(tmp_folder, file_name)
+            elseif overwrite === false
+                @warn("overwrite is set to false but a subject has already saved results in the folder $save_in
+                If you're sure you want to overwrite this data, please set overwrite=true, skipping subject for now.
+                Subject file: $file_name")
+                continue
+            end
+            # overwrite === true: fall through and overwrite silently
         end
+        save(fullfile_path, row.model; compress=true)
     end
 
 end
